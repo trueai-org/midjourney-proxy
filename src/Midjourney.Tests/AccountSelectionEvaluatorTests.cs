@@ -85,6 +85,17 @@ namespace Midjourney.Tests
             Assert.True(youChuanService.IsAllowGenerateVideo(GenerationSpeedMode.TURBO, Snapshot(fastAvailableCount: 17)));
             Assert.False(youChuanService.IsAllowGenerateVideo(GenerationSpeedMode.TURBO, Snapshot(fastAvailableCount: 16)));
 
+            // 固定速度账号按账号固定速度判断视频能力：固定 RELAX 即使按 FAST 循环也不可选
+            var fixedRelax = NewAccount(isYouChuan: true);
+            fixedRelax.Mode = GenerationSpeedMode.RELAX;
+            Assert.False(CreateService(fixedRelax).IsAllowGenerateVideo(GenerationSpeedMode.FAST, Snapshot(fastAvailableCount: 99)));
+
+            // 固定 FAST 账号即使请求 TURBO 也按实际 FAST 阈值（>8）判断
+            var fixedFast = NewAccount(isYouChuan: true);
+            fixedFast.Mode = GenerationSpeedMode.FAST;
+            Assert.True(CreateService(fixedFast).IsAllowGenerateVideo(GenerationSpeedMode.TURBO, Snapshot(fastAvailableCount: 9)));
+            Assert.False(CreateService(fixedFast).IsAllowGenerateVideo(GenerationSpeedMode.TURBO, Snapshot(fastAvailableCount: 8)));
+
             var officialRelax = NewAccount(isOfficial: true);
             officialRelax.IsRelaxVideo = true;
             Assert.True(CreateService(officialRelax).IsAllowGenerateVideo(GenerationSpeedMode.RELAX, Snapshot(fastAvailableCount: 0)));
@@ -100,6 +111,36 @@ namespace Midjourney.Tests
             var discordNoRelax = NewAccount();
             discordNoRelax.IsRelaxVideo = false;
             Assert.False(CreateService(discordNoRelax).IsAllowGenerateVideo(GenerationSpeedMode.RELAX, Snapshot(fastAvailableCount: 0)));
+        }
+
+        [Fact]
+        public void ModeMatched_RespectsFixedAccountSpeedAndAllowModes()
+        {
+            // 未固定速度、未限制允许速度：任意请求速度都匹配
+            var free = NewAccount();
+            Assert.True(AccountSelectionEvaluator.IsModeMatched(free, GenerationSpeedMode.FAST));
+            Assert.True(AccountSelectionEvaluator.IsModeMatched(free, GenerationSpeedMode.TURBO));
+            Assert.True(AccountSelectionEvaluator.IsModeMatched(free, GenerationSpeedMode.RELAX));
+
+            // 固定速度账号（强制账号速度）忽略前台速度参数，任何请求速度都视为可用，实际按账号固定速度执行
+            var fixedTurbo = NewAccount();
+            fixedTurbo.Mode = GenerationSpeedMode.TURBO;
+            Assert.True(AccountSelectionEvaluator.IsModeMatched(fixedTurbo, GenerationSpeedMode.FAST));
+            Assert.True(AccountSelectionEvaluator.IsModeMatched(fixedTurbo, GenerationSpeedMode.TURBO));
+            Assert.True(AccountSelectionEvaluator.IsModeMatched(fixedTurbo, GenerationSpeedMode.RELAX));
+
+            // 允许速度列表不包含请求速度时拒绝
+            var limited = NewAccount();
+            limited.AllowModes = [GenerationSpeedMode.FAST, GenerationSpeedMode.RELAX];
+            Assert.False(AccountSelectionEvaluator.IsModeMatched(limited, GenerationSpeedMode.TURBO));
+            Assert.True(AccountSelectionEvaluator.IsModeMatched(limited, GenerationSpeedMode.FAST));
+
+            // 固定速度与允许速度冲突时仍按允许速度拒绝
+            var conflict = NewAccount();
+            conflict.Mode = GenerationSpeedMode.TURBO;
+            conflict.AllowModes = [GenerationSpeedMode.RELAX];
+            Assert.False(AccountSelectionEvaluator.IsModeMatched(conflict, GenerationSpeedMode.TURBO));
+            Assert.True(AccountSelectionEvaluator.IsModeMatched(conflict, GenerationSpeedMode.RELAX));
         }
 
         [Fact]

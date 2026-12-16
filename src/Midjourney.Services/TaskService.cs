@@ -485,6 +485,13 @@ namespace Midjourney.Services
             {
                 info.Prompt = prompt;
                 info.PromptEn = prompt;
+
+                // 记录请求的视频分辨率类型（SD/HD），工作线程据此决定提交时的 videoType。
+                // 之前只在 extend 分支写入了 VideoType，新建视频任务始终按默认 SD 提交，导致高清请求被降级。
+                info.VideoType = string.IsNullOrWhiteSpace(videoDTO.VideoType)
+                    ? "vid_1.1_i2v_480"
+                    : videoDTO.VideoType;
+
                 info.Description = "/video " + info.Prompt;
 
                 // 入队前不保存
@@ -754,8 +761,18 @@ namespace Midjourney.Services
             task.AccountFilter ??= new AccountFilter();
             task.AccountFilter.Modes ??= [];
 
+            // 请求已通过 /mj-fast、/mj-turbo、/mj-relax 路径明确指定速度模式。
+            // 非固定速度账号的动作类任务必须严格按该速度执行，不能被父任务速度或自动降速逻辑静默改写；
+            // 账号配置的固定速度（Mode）仍按原有语义强制生效，忽略前台请求速度。
+            var requestMode = task.RequestMode;
+
             var modes = new List<GenerationSpeedMode>(task.AccountFilter.Modes.Distinct());
-            if (modes.Count == 0)
+            if (requestMode != null)
+            {
+                modes = [requestMode.Value];
+                task.AccountFilter.Modes = modes;
+            }
+            else if (modes.Count == 0)
             {
                 // 如果没有速度模式，则添加默认的速度模式
                 modes = [GenerationSpeedMode.FAST, GenerationSpeedMode.TURBO, GenerationSpeedMode.RELAX];
@@ -765,7 +782,8 @@ namespace Midjourney.Services
 
             // 悠船慢速变化任务特殊处理
             // 如果父级是悠船慢速任务，且当前账号没有慢速额度的情况下，交由其他慢速账号出图
-            if (task.IsPartner && task.Action != null)
+            // 请求路径已明确指定速度时不再做这种自动降速，避免请求速度被父任务速度覆盖
+            if (requestMode == null && task.IsPartner && task.Action != null)
             {
                 if (targetTask.Mode == GenerationSpeedMode.RELAX
                     && task.Action != TaskAction.VIDEO
@@ -870,6 +888,14 @@ namespace Midjourney.Services
                 }
             }
 
+            // 严格速度模式：当前实例账号必须可用于请求速度（固定速度账号按账号配置强制生效），否则换号；换不到则直接报错
+            if (requestMode != null && instance != null
+                && !AccountSelectionEvaluator.IsModeMatched(instance.Account, requestMode.Value))
+            {
+                instance = null;
+                isContinue = false;
+            }
+
             if (instance == null || !isContinue)
             {
                 // discord 账号通过子频道重新获取新的实例
@@ -900,7 +926,8 @@ namespace Midjourney.Services
                              instanceIds: ids,
                              isUpscale: task.Action == TaskAction.UPSCALE,
                              isVideo: task.Action == TaskAction.VIDEO,
-                             notInstanceIds: [task.SubInstanceId ?? task.InstanceId]);
+                             notInstanceIds: [task.SubInstanceId ?? task.InstanceId],
+                             strictMode: requestMode != null);
 
                         if (okInstance != null)
                         {
@@ -926,7 +953,8 @@ namespace Midjourney.Services
                         botType: task.RealBotType ?? task.BotType,
                         isUpscale: task.Action == TaskAction.UPSCALE,
                         isVideo: task.Action == TaskAction.VIDEO,
-                        notInstanceIds: [task.SubInstanceId ?? task.InstanceId]);
+                        notInstanceIds: [task.SubInstanceId ?? task.InstanceId],
+                        strictMode: requestMode != null);
 
                     if (okInstance != null)
                     {
@@ -976,16 +1004,30 @@ namespace Midjourney.Services
                 }
             }
 
+            // 严格速度模式：换号后仍必须可用于请求速度（固定速度账号按账号配置强制生效），匹配不到直接报错，不能静默切换速度
+            if (requestMode != null && instance != null
+                && !AccountSelectionEvaluator.IsModeMatched(instance.Account, requestMode.Value))
+            {
+                instance = null;
+                isContinue = false;
+            }
+
             if (instance == null || !isContinue)
             {
                 submitResult = SubmitResultVO.Fail(ReturnCode.NOT_FOUND, "无可用的账号实例");
                 return null;
             }
 
-            // 如果当前账号是固定模式
+            // 固定账号速度优先级最高：账号始终以此速度提交任务，忽略前台所有速度参数；
+            // 只有非固定速度账号才按请求速度（strict 模式）或选号得到的速度执行。
             if (instance.Account.Mode != null)
             {
                 mode = instance.Account.Mode;
+            }
+            else if (requestMode != null)
+            {
+                // 严格速度模式：非固定速度账号实际执行速度等于请求速度，不能静默改写
+                mode = requestMode.Value;
             }
 
             task.Mode = mode ?? GenerationSpeedMode.FAST;
@@ -1069,7 +1111,16 @@ namespace Midjourney.Services
                                 image.Url = info.TransformUrl(image.Url);
 
                                 info.SetProperty(Constants.MJ_MESSAGE_HANDLED, true);
-                                info.SetProperty(Constants.TASK_PROPERTY_FINAL_PROMPT, targetTask.GetProperty<string>(Constants.TASK_PROPERTY_FINAL_PROMPT, default));
+
+                                // U 任务不提交新作业，但请求路径指定了速度时，最终提示词/模式必须保持请求速度，
+                                // 不能直接沿用父任务的 --turbo/--fast，否则 SuccessAsync 会把 mode 解析回父任务速度。
+                                var upscaleFinalPrompt = targetTask.GetProperty<string>(Constants.TASK_PROPERTY_FINAL_PROMPT, default);
+                                if (info.RequestMode != null)
+                                {
+                                    upscaleFinalPrompt = upscaleFinalPrompt.AppendSpeedMode(info.RequestMode.Value);
+                                }
+                                info.SetProperty(Constants.TASK_PROPERTY_FINAL_PROMPT, upscaleFinalPrompt);
+
                                 info.SetProperty(Constants.TASK_PROPERTY_MESSAGE_HASH, targetTask.GetProperty<string>(Constants.TASK_PROPERTY_MESSAGE_HASH, default));
                                 info.SetProperty(Constants.TASK_PROPERTY_MESSAGE_CONTENT, targetTask.GetProperty<string>(Constants.TASK_PROPERTY_MESSAGE_CONTENT, default));
                                 info.SetProperty(Constants.TASK_PROPERTY_ACTION_INDEX, index + 1);
@@ -1147,7 +1198,16 @@ namespace Midjourney.Services
                                 }
 
                                 info.SetProperty(Constants.MJ_MESSAGE_HANDLED, true);
-                                info.SetProperty(Constants.TASK_PROPERTY_FINAL_PROMPT, targetTask.GetProperty<string>(Constants.TASK_PROPERTY_FINAL_PROMPT, default));
+
+                                // U 任务不提交新作业，但请求路径指定了速度时，最终提示词/模式必须保持请求速度，
+                                // 不能直接沿用父任务的 --turbo/--fast，否则 SuccessAsync 会把 mode 解析回父任务速度。
+                                var upscaleFinalPrompt = targetTask.GetProperty<string>(Constants.TASK_PROPERTY_FINAL_PROMPT, default);
+                                if (info.RequestMode != null)
+                                {
+                                    upscaleFinalPrompt = upscaleFinalPrompt.AppendSpeedMode(info.RequestMode.Value);
+                                }
+                                info.SetProperty(Constants.TASK_PROPERTY_FINAL_PROMPT, upscaleFinalPrompt);
+
                                 info.SetProperty(Constants.TASK_PROPERTY_MESSAGE_HASH, targetTask.GetProperty<string>(Constants.TASK_PROPERTY_MESSAGE_HASH, default));
                                 info.SetProperty(Constants.TASK_PROPERTY_MESSAGE_CONTENT, targetTask.GetProperty<string>(Constants.TASK_PROPERTY_MESSAGE_CONTENT, default));
                                 info.SetProperty(Constants.TASK_PROPERTY_ACTION_INDEX, index + 1);

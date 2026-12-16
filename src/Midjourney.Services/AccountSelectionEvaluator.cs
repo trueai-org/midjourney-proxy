@@ -247,6 +247,33 @@ namespace Midjourney.Services
         }
 
         /// <summary>
+        /// 判断账号是否可用于指定请求速度模式。
+        /// 固定速度账号由账号强制速度决定并忽略前台速度参数，不因固定速度与请求速度不同而拒绝；
+        /// 未固定速度的账号，配置了允许速度时必须包含请求速度。
+        /// 用于请求路径已明确指定速度时，禁止在非固定速度账号上静默切换到其它速度。
+        /// </summary>
+        /// <param name="acc">账号。</param>
+        /// <param name="mode">请求速度模式。</param>
+        /// <returns>当前账号是否可用于该请求速度。</returns>
+        internal static bool IsModeMatched(DiscordAccount acc, GenerationSpeedMode mode)
+        {
+            if (acc == null)
+            {
+                return false;
+            }
+
+            // 固定速度账号（Mode）表示账号始终以该速度提交并忽略前台速度参数，不能按请求速度拒绝；
+            // 实际执行速度在任务落库时按账号固定速度回填。
+            // 未固定速度的账号只校验允许速度范围。
+            if (acc.AllowModes?.Count > 0 && !acc.AllowModes.Contains(mode))
+            {
+                return false;
+            }
+
+            return true;
+        }
+
+        /// <summary>
         /// 判断是否允许图生文。
         /// </summary>
         /// <param name="acc">账号。</param>
@@ -306,8 +333,12 @@ namespace Midjourney.Services
         /// <returns>是否允许生成视频。</returns>
         internal static bool IsAllowGenerateVideo(DiscordAccount acc, GenerationSpeedMode mode, IAccountRuntimeValues values)
         {
+            // 固定速度账号实际以账号固定速度执行并忽略前台速度参数，视频能力与额度必须按实际执行速度判断。
+            // 否则固定 RELAX 的悠船账号会在 FAST 循环中被选中，最终以 --relax 提交视频并被悠船拒绝。
+            var effectiveMode = acc?.Mode ?? mode;
+
             var videoUseCount = 8;
-            if (mode == GenerationSpeedMode.TURBO)
+            if (effectiveMode == GenerationSpeedMode.TURBO)
             {
                 videoUseCount *= 2;
             }
@@ -315,7 +346,7 @@ namespace Midjourney.Services
             // 如果是悠船账号
             if (acc.IsYouChuan)
             {
-                if (mode == GenerationSpeedMode.RELAX)
+                if (effectiveMode == GenerationSpeedMode.RELAX)
                 {
                     return false;
                 }
@@ -326,7 +357,7 @@ namespace Midjourney.Services
             // 如果是官方账号
             if (acc.IsOfficial)
             {
-                if (mode == GenerationSpeedMode.RELAX)
+                if (effectiveMode == GenerationSpeedMode.RELAX)
                 {
                     if (!acc.IsRelaxVideo)
                     {
@@ -340,7 +371,7 @@ namespace Midjourney.Services
             // Discord 账号
             if (acc.IsDiscord)
             {
-                if (mode == GenerationSpeedMode.RELAX)
+                if (effectiveMode == GenerationSpeedMode.RELAX)
                 {
                     if (!acc.IsRelaxVideo)
                     {

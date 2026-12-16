@@ -1086,11 +1086,17 @@ namespace Midjourney.Base.Models
 
             var version = GetVersion(prompt);
 
+            // 原生高清（--hd）出图已是 2K，悠船不允许再次放大，避免展示无效的 Upscale 按钮
+            var isHdPrompt = MjPromptParser.Parse(prompt).IsHdMode;
+
             // 高清按钮
-            var upscaleButtons = CustomComponentModel.CreateUpscaleButtons(this, id, index, version);
-            if (upscaleButtons?.Count > 0)
+            if (!isHdPrompt)
             {
-                Buttons.AddRange(upscaleButtons);
+                var upscaleButtons = CustomComponentModel.CreateUpscaleButtons(this, id, index, version);
+                if (upscaleButtons?.Count > 0)
+                {
+                    Buttons.AddRange(upscaleButtons);
+                }
             }
 
             // 变化按钮
@@ -1144,11 +1150,17 @@ namespace Midjourney.Base.Models
 
             var version = GetVersion(prompt);
 
+            // 原生高清（--hd）出图已是 2K，悠船不允许再次放大，避免展示无效的 Upscale 按钮
+            var isHdPrompt = MjPromptParser.Parse(prompt).IsHdMode;
+
             // 高清按钮
-            var upscaleButtons = CustomComponentModel.CreateUpscaleButtons(this, id, index, version);
-            if (upscaleButtons?.Count > 0)
+            if (!isHdPrompt)
             {
-                Buttons.AddRange(upscaleButtons);
+                var upscaleButtons = CustomComponentModel.CreateUpscaleButtons(this, id, index, version);
+                if (upscaleButtons?.Count > 0)
+                {
+                    Buttons.AddRange(upscaleButtons);
+                }
             }
 
             // 变化按钮
@@ -1351,7 +1363,7 @@ namespace Midjourney.Base.Models
         /// 获取版本
         /// </summary>
         /// <param name="prompt"></param>
-        /// <returns>v 6.1, niji 6, niji 7, v 7</returns>
+        /// <returns>v 6.1, niji 6, niji 7, niji 8, v 7, v 8.2</returns>
         public string GetVersion(string prompt)
         {
             if (string.IsNullOrWhiteSpace(prompt))

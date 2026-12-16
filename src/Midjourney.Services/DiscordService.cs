@@ -3664,7 +3664,9 @@ namespace Midjourney.Services
             else
             {
                 // 如果悠船账号, 开启慢速优先模式
+                // 请求已明确指定速度（路径或提示词）时不再自动降速，避免请求速度被静默切换
                 if (Account.IsYouChuan && Account.YouChuanEnablePreferRelax
+                    && info.RequestMode == null
                     && info.Mode != GenerationSpeedMode.RELAX
                     && info.Action != TaskAction.UPSCALE
                     && info.Action != TaskAction.DESCRIBE

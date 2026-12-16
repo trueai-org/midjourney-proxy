@@ -127,6 +127,7 @@ namespace Midjourney.Services
         /// <param name="notInstanceIds">排除的账号</param>
         /// <param name="isActionTask">是否允许变化任务，例如：变化、视频拓展、弹窗任务</param>
         /// <param name="isDiscord">过滤 discord 账号</param>
+        /// <param name="strictMode">是否严格校验速度模式：非固定速度账号必须可用于请求速度，固定速度账号按账号固定速度强制生效</param>
         public (DiscordService instance, GenerationSpeedMode? confirmMode) ChooseInstance(
             AccountFilter accountFilter = null,
             bool? isNewTask = null,
@@ -144,7 +145,8 @@ namespace Midjourney.Services
             bool? isUpscale = null,
             List<string> notInstanceIds = null,
             bool? isActionTask = null,
-            bool? isDiscord = null)
+            bool? isDiscord = null,
+            bool strictMode = false)
         {
             var sw = Stopwatch.StartNew();
             try
@@ -164,8 +166,10 @@ namespace Midjourney.Services
                 // 强制优先慢速（新增）：请求为快速/极速时，若开启「优先消耗慢速」的账号慢速总剩余大于阈值，
                 // 在循环最前插入一次慢速尝试（0 - 慢速），优先以慢速选中这些账号，任务按慢速提交
                 // 未命中或这些账号没有可用慢速时，后续模式照常尝试，原有行为不变
+                // 严格速度模式（请求路径明确指定速度）下不允许优先插队慢速，否则会选出与请求速度不匹配的账号
                 var relaxFirstAttempt = false;
-                if (isUpscale != true && isVideo != true
+                if (strictMode != true
+                    && isUpscale != true && isVideo != true
                     && (modes.Contains(GenerationSpeedMode.FAST) || modes.Contains(GenerationSpeedMode.TURBO))
                     && YouChuanRelaxPool.IsForcePreferRelaxActive())
                 {
@@ -275,6 +279,9 @@ namespace Midjourney.Services
                     list = list
                         // 非放大任务，判断是否允许继续
                         .WhereIf(isUpscale != true, c => AllowContinue(c, mode));
+
+                    // 严格速度模式：放大任务同样校验请求速度可用性；固定速度账号按账号配置强制生效，不因请求速度不同被排除
+                    list = list.WhereIf(strictMode == true, c => AccountSelectionEvaluator.IsModeMatched(c.Account, mode));
 
                     list = list
                        // 判断悠船或官方账号

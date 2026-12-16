@@ -61,7 +61,9 @@ namespace Midjourney.Base.Util
         public const string DEFALUT_MJ_VERSION = "8.2";
 
         /// <summary>
-        /// 默认 NIJI 版本
+        /// 默认 NIJI 版本。
+        /// Niji 8 已发布，但 Midjourney 对只写 --niji 未声明版本的提示词仍默认使用 Niji 7，
+        /// 这里保持一致；需要 Niji 8 时必须显式使用 --niji 8（或由悠船默认 Niji 版本配置补全）。
         /// </summary>
         public const string DEFALUT_NIJI_VERSION = "7";
 
@@ -131,7 +133,7 @@ namespace Midjourney.Base.Util
         }
 
         /// <summary>获取版本号</summary>
-        /// <returns>版本号字符串，如 "7", "6.1"</returns>
+        /// <returns>版本号字符串，如 "7", "6.1", "8", "8.2"</returns>
         public string GetVersion()
         {
             var ver = GetValue("version");
@@ -222,8 +224,43 @@ namespace Midjourney.Base.Util
         /// <summary>是否为草稿模式</summary>
         public bool IsDraftMode => HasParam("draft");
 
+        /// <summary>是否为原生高清模式（提示词包含 --hd）</summary>
+        public bool IsHdMode => HasParam("hd");
+
+        /// <summary>是否为指令编辑模式（提示词包含 --edit）</summary>
+        public bool IsEditMode => HasParam("edit");
+
         /// <summary>是否使用 Niji 模式</summary>
         public bool IsNijiMode => HasParam("niji");
+
+        /// <summary>
+        /// 获取 --edit 指定的编辑参考图链接列表。
+        /// --edit 支持在同一参数值中用空格分隔 1-4 张图片链接，也兼容 Discord 包裹的尖括号；
+        /// 非 http/https 的令牌会被忽略，数量与版本约束由提交端校验。
+        /// </summary>
+        /// <returns>编辑参考图链接列表（保留原始顺序，未去重）</returns>
+        public List<string> GetEditReferenceUrls()
+        {
+            var urls = new List<string>();
+            foreach (var value in GetValues("edit"))
+            {
+                if (string.IsNullOrWhiteSpace(value))
+                {
+                    continue;
+                }
+
+                foreach (var token in value.Split((char[])null, StringSplitOptions.RemoveEmptyEntries))
+                {
+                    var url = token.Trim().Trim('<', '>');
+                    if (Regex.IsMatch(url, @"^https?://\S+$", RegexOptions.IgnoreCase))
+                    {
+                        urls.Add(url);
+                    }
+                }
+            }
+
+            return urls;
+        }
     }
 
     /// <summary>
@@ -246,7 +283,7 @@ namespace Midjourney.Base.Util
                 ShortName = "v",
                 Description = "模型版本",
                 DescriptionEn = "Midjourney model version",
-                ValueRange = "1, 2, 3, 4, 5, 5.1, 5.2, 6, 6.1, 7, 8.1, 8.2",
+                ValueRange = "1, 2, 3, 4, 5, 5.1, 5.2, 6, 6.1, 7, 8, 8.1, 8.2",
                 DefaultValue = "8.2",
                 SupportedVersions = "All"
             },
@@ -256,7 +293,7 @@ namespace Midjourney.Base.Util
                 ShortName = "",
                 Description = "动漫/二次元模式 (Midjourney与Spellbrush合作开发)",
                 DescriptionEn = "Anime-style model co-developed with Spellbrush",
-                ValueRange = "4, 5, 6, 7",
+                ValueRange = "4, 5, 6, 7, 8",
                 DefaultValue = "",
                 SupportedVersions = "Niji专用"
             },
@@ -507,12 +544,33 @@ namespace Midjourney.Base.Util
             {
                 FullName = "draft",
                 ShortName = "",
-                Description = "草稿模式 (V7新增, 10倍速度, 一半GPU消耗, 低分辨率)",
-                DescriptionEn = "Draft mode, 10x faster at half GPU cost",
+                Description = "草稿模式 (低分辨率快速出图；V7 单次 4 张，V8.1/V8.2 单次最多 24/36 张，Niji 8 单次 24 张)",
+                DescriptionEn = "Draft mode for fast low-resolution previews",
                 ValueRange = "",
                 DefaultValue = "",
                 IsFlag = true,
-                SupportedVersions = "V7"
+                SupportedVersions = "V7, V8.1+, Niji 8"
+            },
+            ["hd"] = new()
+            {
+                FullName = "hd",
+                ShortName = "",
+                Description = "原生高清模式 (2K 分辨率，仅 V8.1/V8.2/Niji 8 支持；带 --hd 时宽高比最大 4:1)",
+                DescriptionEn = "Native HD rendering at higher resolution",
+                ValueRange = "",
+                DefaultValue = "",
+                IsFlag = true,
+                SupportedVersions = "V8.1, V8.2, Niji 8"
+            },
+            ["edit"] = new()
+            {
+                FullName = "edit",
+                ShortName = "",
+                Description = "指令编辑参考图 (仅 V8.1/V8.2/Niji 8 支持，--edit 后跟 1-4 张空格分隔的图片链接)",
+                DescriptionEn = "Instruction edit reference images, up to 4 URLs separated by spaces",
+                ValueRange = "图片URL (1-4 张，空格分隔)",
+                DefaultValue = "",
+                SupportedVersions = "V8.1, V8.2, Niji 8"
             },
             ["stealth"] = new()
             {

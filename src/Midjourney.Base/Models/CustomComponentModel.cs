@@ -92,7 +92,7 @@ namespace Midjourney.Base.Models
         /// </summary>
         /// <param name="id"></param>
         /// <param name="index">1 | 2 | 3 | 4</param>
-        /// <param name="version">v 7 | v 6.1 | niji 6</param>
+        /// <param name="version">v 8.2 | v 8.1 | v 7 | niji 8 | niji 7 | niji 6</param>
         /// <returns></returns>
         public static List<CustomComponentModel> CreateUpscaleButtons(TaskInfo info, string id, int index, string version)
         {
@@ -131,6 +131,12 @@ namespace Midjourney.Base.Models
             // v8r2_2x_subtle
             // v8r2_2x_creative
 
+            // --niji 8
+            // 与 Niji 8 的 v8-1_upscaler_2x_subtle_anime / v8-1_upscaler_2x_creative_anime 任务对应，
+            // 提交悠船时 type 传 v8r1_2x_subtle / v8r1_2x_creative，服务端会根据父任务自动附加 _anime。
+            // v8r1_2x_subtle
+            // v8r1_2x_creative
+
             var button1Type = "";
             var bytton2Type = "";
             var label1 = "";
@@ -154,6 +160,14 @@ namespace Midjourney.Base.Models
             {
                 // v 8.0 版本移除了 Upscale 高清功能
                 return null;
+            }
+            else if (version.StartsWith("niji 8"))
+            {
+                // Niji 8 复用 v8.1 放大引擎（v8-1_upscaler_*_anime）
+                button1Type = "v8r1_2x_subtle";
+                bytton2Type = "v8r1_2x_creative";
+                label1 = "Upscale (Subtle)";
+                label2 = "Upscale (Creative)";
             }
             else if (version.StartsWith("v 7") || version.StartsWith("niji 7"))
             {
@@ -334,6 +348,23 @@ namespace Midjourney.Base.Models
         }
 
         /// <summary>
+        /// 判断是否为 v8.0 基础版本。
+        /// 仅 v8.0 移除了 Zoom/Pan，v8.1、v8.2 和 niji 8 均保留该能力，不能按数字 8 一刀切。
+        /// </summary>
+        /// <param name="version">GetVersion 生成的版本文本，如 v 8、v 8.1、niji 8</param>
+        /// <returns>v 8 / v 8.0 返回 true，其它版本返回 false</returns>
+        private static bool IsBaseV8Version(string version)
+        {
+            if (string.IsNullOrWhiteSpace(version) || !version.StartsWith("v 8", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            var suffix = version.Substring(2).Trim();
+            return suffix == "8" || suffix == "8.0";
+        }
+
+        /// <summary>
         /// 创建 Zoom 操作按钮
         /// </summary>
         /// <param name="id"></param>
@@ -347,10 +378,9 @@ namespace Midjourney.Base.Models
             if (string.IsNullOrWhiteSpace(versionNumber)
                 || !double.TryParse(versionNumber, out double v)
                 || v < 5
-                || v == 8)
+                || IsBaseV8Version(version))
             {
-                // v8.0 版本移除了 Zoom 功能，需要在 edit 中实现缩放功能
-                // v8.1 / v8.2 已恢复支持 Zoom 功能
+                // 仅 v8.0 移除了 Zoom 功能；v8.1 / v8.2 与 niji 8 均支持
                 return null;
             }
 
@@ -398,10 +428,9 @@ namespace Midjourney.Base.Models
             if (string.IsNullOrWhiteSpace(versionNumber)
                 || !double.TryParse(versionNumber, out double v)
                 || v < 5
-                || v == 8)
+                || IsBaseV8Version(version))
             {
-                // v8.0 版本移除了 Pan 功能，需要在 edit 中实现平移功能
-                // v8.1 / v8.2 已恢复支持 Pan 功能
+                // 仅 v8.0 移除了 Pan 功能；v8.1 / v8.2 与 niji 8 均支持
                 return null;
             }
 

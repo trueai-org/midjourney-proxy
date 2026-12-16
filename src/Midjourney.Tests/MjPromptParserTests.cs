@@ -62,29 +62,29 @@ namespace Midjourney.Tests
 
                             if (!string.IsNullOrWhiteSpace(prompt))
                             {
-                                _output.WriteLine($"Ô­Ê¼: {prompt}");
+                                _output.WriteLine($"åŸå§‹: {prompt}");
                                 var r = MjPromptParser.Parse(prompt);
-                                _output.WriteLine($"¸É¾»: {r.CleanPrompt}");
-                                _output.WriteLine("²ÎÊı:");
+                                _output.WriteLine($"å¹²å‡€: {r.CleanPrompt}");
+                                _output.WriteLine("å‚æ•°:");
 
                                 foreach (var (p, info) in MjPromptParser.GetParamsWithInfo(r))
                                 {
                                     var full = MjPromptParser.GetFullName(p.Name);
                                     var alias = p.Name != full ? $" ({full})" : "";
-                                    var desc = info?.Description ?? "Î´Öª²ÎÊı";
+                                    var desc = info?.Description ?? "æœªçŸ¥å‚æ•°";
                                     _output.WriteLine($"  --{p.Name}{alias} = {p.Value ?? "(flag)"}  // {desc}");
                                 }
 
                                 var seed = r.GetSeed();
                                 _output.WriteLine($"Seed: {seed?.ToString() ?? "null"}");
-                                _output.WriteLine($"È«ÃûÖØ½¨: {MjPromptParser.Rebuild(r, useFullName: true)}");
+                                _output.WriteLine($"å…¨åé‡å»º: {MjPromptParser.Rebuild(r, useFullName: true)}");
                                 _output.WriteLine(new string('-', 70));
                             }
                         }
                     }
                     catch (Exception ex)
                     {
-                        _output.WriteLine("½âÎöÊ§°Ü: {0}", ex.Message);
+                        _output.WriteLine("è§£æå¤±è´¥: {0}", ex.Message);
 
                         throw;
                     }
@@ -92,7 +92,7 @@ namespace Midjourney.Tests
             }
             catch (Exception ex)
             {
-                _output.WriteLine("½âÎöÊ§°Ü: {0}", ex.Message);
+                _output.WriteLine("è§£æå¤±è´¥: {0}", ex.Message);
 
                 throw;
             }
@@ -110,26 +110,26 @@ namespace Midjourney.Tests
                 "https://s.mj.run/JJl2ZVRyWyg https://s.mj.run/pnKPjAjFpAo --ar 1:1 --v 6.1 --s 250 --raw"
             };
 
-            _output.WriteLine("=== Midjourney ²ÎÊı½âÎöÆ÷²âÊÔ ===\n");
+            _output.WriteLine("=== Midjourney å‚æ•°è§£æå™¨æµ‹è¯• ===\n");
 
             foreach (var prompt in tests)
             {
-                _output.WriteLine($"Ô­Ê¼: {prompt}");
+                _output.WriteLine($"åŸå§‹: {prompt}");
                 var r = MjPromptParser.Parse(prompt);
-                _output.WriteLine($"¸É¾»: {r.CleanPrompt}");
-                _output.WriteLine("²ÎÊı:");
+                _output.WriteLine($"å¹²å‡€: {r.CleanPrompt}");
+                _output.WriteLine("å‚æ•°:");
 
                 foreach (var (p, info) in MjPromptParser.GetParamsWithInfo(r))
                 {
                     var full = MjPromptParser.GetFullName(p.Name);
                     var alias = p.Name != full ? $" ({full})" : "";
-                    var desc = info?.Description ?? "Î´Öª²ÎÊı";
+                    var desc = info?.Description ?? "æœªçŸ¥å‚æ•°";
                     _output.WriteLine($"  --{p.Name}{alias} = {p.Value ?? "(flag)"}  // {desc}");
                 }
 
                 var seed = r.GetSeed();
                 _output.WriteLine($"Seed: {seed?.ToString() ?? "null"}");
-                _output.WriteLine($"È«ÃûÖØ½¨: {MjPromptParser.Rebuild(r, useFullName: true)}");
+                _output.WriteLine($"å…¨åé‡å»º: {MjPromptParser.Rebuild(r, useFullName: true)}");
                 _output.WriteLine(new string('-', 70));
             }
         }
@@ -288,6 +288,55 @@ namespace Midjourney.Tests
             Assert.Equal("7", v);
         }
 
+        [Fact]
+        public void Parse_Niji8_ShouldRecognize()
+        {
+            var result = MjPromptParser.Parse("anime girl --niji 8");
+            Assert.True(result.IsNijiMode);
+            Assert.Equal("8", result.GetValue("niji"));
+            Assert.Equal("8", result.GetVersion());
+        }
+
+        [Fact]
+        public void Parse_EditReferences_ShouldExtractMultipleUrls()
+        {
+            var result = MjPromptParser.Parse(
+                "put character in scene --edit https://cdn.example.com/character.png https://cdn.example.com/scene.png --niji 8");
+
+            Assert.True(result.IsEditMode);
+            var urls = result.GetEditReferenceUrls();
+            Assert.Equal(2, urls.Count);
+            Assert.Equal("https://cdn.example.com/character.png", urls[0]);
+            Assert.Equal("https://cdn.example.com/scene.png", urls[1]);
+        }
+
+        [Fact]
+        public void Parse_HdAndEdit_ShouldRecognizeFlags()
+        {
+            var hd = MjPromptParser.Parse("anime girl --niji 8 --hd");
+            Assert.True(hd.IsHdMode);
+
+            var edit = MjPromptParser.Parse("edit --edit <https://cdn.example.com/a.png> --niji 8");
+            Assert.True(edit.IsEditMode);
+            Assert.Single(edit.GetEditReferenceUrls());
+            Assert.Equal("https://cdn.example.com/a.png", edit.GetEditReferenceUrls()[0]);
+        }
+
+        [Fact]
+        public void CustomComponentModel_Niji8_ShouldUseV8r1UpscaleAndKeepPanZoom()
+        {
+            var info = new TaskInfo();
+            var upscale = CustomComponentModel.CreateUpscaleButtons(info, "job-id", 1, "niji 8");
+            Assert.NotNull(upscale);
+            Assert.Equal("MJ::JOB::upsample_v8r1_2x_subtle::1::job-id::SOLO", upscale[0].CustomId);
+            Assert.Equal("MJ::JOB::upsample_v8r1_2x_creative::1::job-id::SOLO", upscale[1].CustomId);
+
+            Assert.NotNull(CustomComponentModel.CreatePanButtons("job-id", 1, "niji 8"));
+            Assert.NotNull(CustomComponentModel.CreateZoomButtons("job-id", 1, "niji 8"));
+            Assert.Null(CustomComponentModel.CreatePanButtons("job-id", 1, "v 8"));
+            Assert.Null(CustomComponentModel.CreateZoomButtons("job-id", 1, "v 8"));
+        }
+
 
         [Fact]
         public void Parse_DraftMode_ShouldRecognize()
@@ -389,7 +438,7 @@ namespace Midjourney.Tests
             var result = MjPromptParser.Parse(prompt);
             var rebuilt = MjPromptParser.Rebuild(result, mergeNo: true);
 
-            // Ó¦¸ÃÖ»ÓĞÒ»¸ö --no£¬°üº¬ËùÓĞÏî
+            // åº”è¯¥åªæœ‰ä¸€ä¸ª --noï¼ŒåŒ…å«æ‰€æœ‰é¡¹
             Assert.Contains("--no dogs, cars, text", rebuilt);
         }
 
@@ -418,7 +467,7 @@ namespace Midjourney.Tests
             Assert.NotNull(info);
             Assert.Equal("version", info.FullName);
             Assert.Equal("v", info.ShortName);
-            Assert.Contains("Ä£ĞÍ°æ±¾", info.Description);
+            Assert.Contains("æ¨¡å‹ç‰ˆæœ¬", info.Description);
         }
 
         [Fact]
@@ -528,12 +577,12 @@ namespace Midjourney.Tests
             // Act
             var result = prompt.RemoveVersionParams();
 
-            // ÕâÖÖÄ£Ê½²»ĞèÒª¼æÈİ --v ºóÃæ²»ÄÜÓĞÆäËûÌáÊ¾´Ê
+            // è¿™ç§æ¨¡å¼ä¸éœ€è¦å…¼å®¹ --v åé¢ä¸èƒ½æœ‰å…¶ä»–æç¤ºè¯
             //robot--v 7 abc--chaos 20--seed 123
             //invalid_parameter, Unrecognized parameter(s): `abc`
 
-            // ´íÎó£ºcute dog --no collar
-            // ÕıÈ·£º--no collar
+            // é”™è¯¯ï¼šcute dog --no collar
+            // æ­£ç¡®ï¼š--no collar
             Assert.Equal("--no collar", result);
 
             Assert.DoesNotContain("--version", result);
@@ -696,8 +745,8 @@ namespace Midjourney.Tests
 
             // Assert
             Assert.Equal(expected, result);
-            Assert.Contains("version of a cat", result); // È·±£ÎÄ±¾ÖĞµÄ "version" ²»±»ÒÆ³ı
-            Assert.DoesNotContain("--v 7", result); // È·±£²ÎÊı±»ÒÆ³ı
+            Assert.Contains("version of a cat", result); // ç¡®ä¿æ–‡æœ¬ä¸­çš„ "version" ä¸è¢«ç§»é™¤
+            Assert.DoesNotContain("--v 7", result); // ç¡®ä¿å‚æ•°è¢«ç§»é™¤
         }
 
         [Fact]
@@ -713,14 +762,14 @@ namespace Midjourney.Tests
             // Assert
             Assert.Equal("cute cat", parseResult.CleanPrompt);
             Assert.Equal("cute cat --ar 16:9 --s 500", cleanedPrompt);
-            Assert.Equal(MjParseResult.DEFALUT_MJ_VERSION, parseResult.GetVersion()); // Î´ÏÔÊ½Ö¸¶¨°æ±¾Ê±·µ»ØÄ¬ÈÏ°æ±¾
+            Assert.Equal(MjParseResult.DEFALUT_MJ_VERSION, parseResult.GetVersion()); // æœªæ˜¾å¼æŒ‡å®šç‰ˆæœ¬æ—¶è¿”å›é»˜è®¤ç‰ˆæœ¬
             Assert.DoesNotContain("--v", cleanedPrompt);
-            Assert.Equal("16:9", parseResult.GetAspectRatio()); // ÆäËû²ÎÊıÓ¦¸Ã±£Áô
+            Assert.Equal("16:9", parseResult.GetAspectRatio()); // å…¶ä»–å‚æ•°åº”è¯¥ä¿ç•™
             Assert.Equal(500, parseResult.GetStylize());
         }
 
         /// <summary>
-        /// ²âÊÔ´óÎÄ±¾½âÎö/ÌØÊâ×Ö·û
+        /// æµ‹è¯•å¤§æ–‡æœ¬è§£æ/ç‰¹æ®Šå­—ç¬¦
         /// </summary>
         [Fact]
         public void Parse_LargePrompt_ShouldHandleCorrectly()
@@ -758,11 +807,11 @@ NOT a photograph, NOT traditional ink was";
 
             prompt = MjPromptParser.GetCleanPrompt(prompt);
 
-            // Èç¹ûÓĞÁ´½Ó£¬ÒÆ³ıÁ´½Ó²¿·Ö
+            // å¦‚æœæœ‰é“¾æ¥ï¼Œç§»é™¤é“¾æ¥éƒ¨åˆ†
             if (!string.IsNullOrEmpty(prompt) && prompt.Contains("http", StringComparison.OrdinalIgnoreCase))
             {
-                // ÕıÔòÒÆ³ıËùÓĞÁ´½Ó
-                prompt = Regex.Replace(prompt, @"https?://[^\s,£¬¡££»;£¡!£©)\]]+", "");
+                // æ­£åˆ™ç§»é™¤æ‰€æœ‰é“¾æ¥
+                prompt = Regex.Replace(prompt, @"https?://[^\s,ï¼Œã€‚ï¼›;ï¼!ï¼‰)\]]+", "");
                 prompt = Regex.Replace(prompt, @"\s{2,}", " ").Trim();
             }
 
@@ -773,7 +822,7 @@ NOT a photograph, NOT traditional ink was";
                 prompt = "merged";
             }
 
-            // ×î¶à½ØÍ¼ 36 ¸ö×Ö·û
+            // æœ€å¤šæˆªå›¾ 36 ä¸ªå­—ç¬¦
             if (prompt.Length > 36)
             {
                 prompt = prompt.Substring(0, 36);
