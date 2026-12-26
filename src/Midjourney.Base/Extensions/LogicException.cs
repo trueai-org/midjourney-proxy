@@ -62,4 +62,26 @@ namespace Midjourney.Base
 
         }
     }
+
+    /// <summary>
+    /// 悠船账号因当日 relax 异常使用被上游拒绝时抛出的业务异常。
+    /// 上层可据此在开启悠船自动重试时切换其他悠船账号重试，而不是直接判定任务失败。
+    /// </summary>
+    public class YouChuanRelaxAbnormalException : Exception
+    {
+        /// <summary>
+        /// 上游返回的 relax 异常使用拒绝原因。
+        /// </summary>
+        public string Reason { get; }
+
+        /// <summary>
+        /// 初始化悠船 relax 异常使用被拒绝异常。
+        /// </summary>
+        /// <param name="reason">上游返回的拒绝原因（用于日志与重试记录，可能为空）。</param>
+        public YouChuanRelaxAbnormalException(string reason)
+            : base(reason)
+        {
+            Reason = reason;
+        }
+    }
 }

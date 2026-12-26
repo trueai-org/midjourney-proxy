@@ -206,6 +206,12 @@ namespace Midjourney.Base.Data
         /// </summary>
         public const string TASK_PROPERTY_IMAGINE_PREPARED_URLS = "imaginePreparedUrls";
 
+        /// <summary>
+        /// 悠船 relax 异常使用自动重试时已尝试过的账号实例 ID 列表（英文逗号分隔）。
+        /// 仅存储实际被上游拒绝过的实例 ID，用于换号重试去重和限制最大重试次数。
+        /// </summary>
+        public const string TASK_PROPERTY_YOUCHUAN_RELAX_RETRY_INSTANCES = "youchuanRelaxRetryInstances";
+
         // 任务扩展属性 end
 
         /// <summary>

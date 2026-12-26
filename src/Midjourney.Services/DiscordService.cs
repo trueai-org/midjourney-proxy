@@ -52,6 +52,11 @@ namespace Midjourney.Services
         private static readonly TimeSpan ImagineUrlFetchTimeout = TimeSpan.FromSeconds(15);
 
         /// <summary>
+        /// 悠船单任务触发 relax 异常使用自动重试时允许尝试的最大账号数（含首次提交账号）。
+        /// </summary>
+        private const int YouChuanRelaxRetryMaxAccounts = 3;
+
+        /// <summary>
         /// 后台任务执行器 — 替代所有 Task.Run fire-and-forget
         /// </summary>
         private readonly BackgroundTaskExecutor _backgroundExecutor;
@@ -84,6 +89,12 @@ namespace Midjourney.Services
         private readonly IYmTaskService _ymTaskService;
 
         private readonly IHttpClientFactory _httpClientFactory;
+
+        /// <summary>
+        /// 账号服务，用于悠船上游拒绝（relax 异常使用）时选择其他可用悠船账号自动重试。
+        /// 通过构造参数注入；为 null 时不启用自动重试。
+        /// </summary>
+        private readonly DiscordAccountService _accountService;
 
         /// <summary>
         /// Relax 队列
@@ -140,10 +151,12 @@ namespace Midjourney.Services
             INotifyService notifyService,
             Dictionary<string, string> paramsMap,
             IHttpClientFactory httpClientFactory,
-            BackgroundTaskExecutor backgroundExecutor)
+            BackgroundTaskExecutor backgroundExecutor,
+            DiscordAccountService accountService = null)
         {
             _backgroundExecutor = backgroundExecutor;
             _httpClientFactory = httpClientFactory;
+            _accountService = accountService;
             _logger = Log.Logger;
 
             // Bot 消息监听器
@@ -1715,6 +1728,9 @@ namespace Midjourney.Services
                 return;
             }
 
+            // 任务是否因悠船 relax 异常使用被转交其他账号重试
+            var retriedToOtherInstance = false;
+
             try
             {
                 // 开始
@@ -2588,6 +2604,13 @@ namespace Midjourney.Services
             }
             catch (Exception ex)
             {
+                // 悠船上游以 relax 异常使用拒绝当前账号时，开启悠船失败自动重试则切换其他悠船账号重新入队
+                if (ex is YouChuanRelaxAbnormalException && await TryRetryYouChuanRelaxAsync(info, queue))
+                {
+                    retriedToOtherInstance = true;
+                    return;
+                }
+
                 _logger.Error(ex, "更新任务进度异常 {@0} - {@1}", info.Id, info.InstanceId);
 
                 info.Fail("服务异常，请稍后重试");
@@ -2598,7 +2621,8 @@ namespace Midjourney.Services
             {
                 try
                 {
-                    if (info.Status == TaskStatus.SUCCESS)
+                    // 已转交其他账号重试的任务由新实例负责计数，旧实例不再记录
+                    if (!retriedToOtherInstance && info.Status == TaskStatus.SUCCESS)
                     {
                         // 图生文
                         if (info.Action == TaskAction.DESCRIBE)
@@ -2670,21 +2694,163 @@ namespace Midjourney.Services
                     _logger.Error(ex, "记录 relax/fast 次数异常 {@0} - {@1}", info.Id, info.InstanceId);
                 }
 
-                if (info.IsPartner || info.IsOfficial)
+                if (!retriedToOtherInstance && (info.IsPartner || info.IsOfficial))
                 {
                     _ymTaskService?.TryRemoveFromPollQueue(info.Id);
                 }
 
                 _runningTasks.TryRemove(info.Id, out _);
-                GlobalRunningTasks.TryRemove(info.Id, out _);
-
-                // 如果任务执行结束，仍然处于未开始状态
-                if (!info.IsCompleted)
+                if (!retriedToOtherInstance)
                 {
-                    _logger.Error("警告：未知错误，任务执行结束仍未完成 {@0} - {@1} - {@2}", info.Id, info.InstanceId, info.Status);
+                    // 已转交其他账号重试的任务由新实例重新登记全局运行态，旧实例不能误删新实例的登记
+                    GlobalRunningTasks.TryRemove(info.Id, out _);
+
+                    // 如果任务执行结束，仍然处于未开始状态
+                    if (!info.IsCompleted)
+                    {
+                        _logger.Error("警告：未知错误，任务执行结束仍未完成 {@0} - {@1} - {@2}", info.Id, info.InstanceId, info.Status);
+                    }
+
+                    SaveAndNotify(info);
+                }
+            }
+        }
+
+        /// <summary>
+        /// 悠船上游以 relax 异常使用拒绝当前账号时，按设置自动切换其他悠船账号重试任务。
+        /// 仅在开启「悠船失败自动重试」、任务尚未提交、仍有未尝试过的可用悠船账号时执行；
+        /// 成功转交后返回 true，由调用方跳过失败处理，并避免旧实例清理新实例的运行态。
+        /// </summary>
+        /// <param name="info">当前正在处理的任务信息（数据库最新记录）。</param>
+        /// <param name="queue">当前出队的队列任务参数，重试时复用并把 Info 替换为最新任务信息。</param>
+        /// <returns>是否已成功将任务转交到其他悠船账号重试。</returns>
+        private async Task<bool> TryRetryYouChuanRelaxAsync(TaskInfo info, TaskInfoQueue queue)
+        {
+            try
+            {
+                var setting = GlobalConfiguration.Setting;
+                if (setting?.EnableYouChuanRetry != true)
+                {
+                    return false;
                 }
 
-                SaveAndNotify(info);
+                // 仅当前账号为悠船且任务仍处于未提交状态时才可换号重试；
+                // 已进入已提交/处理中状态的任务换号可能导致上游重复提交
+                var isPendingSubmit = info.Status == TaskStatus.NOT_START
+                    || (info.Status == TaskStatus.MODAL && queue.Function == TaskInfoQueueFunction.MODAL);
+                if (!info.IsPartner || !Account.IsYouChuan || info.IsCompleted || !isPendingSubmit || _accountService == null)
+                {
+                    return false;
+                }
+
+                // 已尝试过的账号实例 ID 列表（逗号分隔），用于换号去重与限制最大重试次数
+                var triedInstanceIds = (info.GetProperty<string>(Constants.TASK_PROPERTY_YOUCHUAN_RELAX_RETRY_INSTANCES, null) ?? "")
+                    .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                    .ToList();
+                var currentInstanceId = string.IsNullOrWhiteSpace(info.InstanceId) ? ChannelId : info.InstanceId;
+                if (!triedInstanceIds.Contains(currentInstanceId))
+                {
+                    triedInstanceIds.Add(currentInstanceId);
+                }
+
+                if (triedInstanceIds.Count >= YouChuanRelaxRetryMaxAccounts)
+                {
+                    _logger.Warning("悠船 relax 异常使用自动重试已达最大账号数 {Max}，任务 {TaskId} 不再重试，已尝试账号：{Instances}",
+                        YouChuanRelaxRetryMaxAccounts, info.Id, triedInstanceIds);
+                    return false;
+                }
+
+                // 选号过滤条件与 TaskService.GetInstanceByTask 的悠船跨账号逻辑保持一致：
+                // 清除指定实例、沿用账号过滤与请求速度约束，并排除已尝试过的账号
+                var requestMode = info.RequestMode;
+                var filter = info.AccountFilter ?? new AccountFilter();
+                filter.InstanceId = null;
+                filter.Modes ??= [];
+                if (requestMode != null)
+                {
+                    filter.Modes = [requestMode.Value];
+                }
+
+                var isActionTask = queue.Function == TaskInfoQueueFunction.ACTION || queue.Function == TaskInfoQueueFunction.MODAL;
+                var (retryInstance, retryMode) = _accountService.ChooseInstance(
+                    accountFilter: filter,
+                    isNewTask: !isActionTask,
+                    botType: info.RealBotType ?? info.BotType,
+                    blend: queue.Function == TaskInfoQueueFunction.BLEND,
+                    describe: queue.Function == TaskInfoQueueFunction.DESCRIBE,
+                    shorten: queue.Function == TaskInfoQueueFunction.SHORTEN,
+                    isVideo: info.Action == TaskAction.VIDEO || queue.Function == TaskInfoQueueFunction.VIDEO,
+                    isHdVideo: info.IsHdVideo,
+                    isYouChuan: true,
+                    isUpscale: info.Action == TaskAction.UPSCALE,
+                    notInstanceIds: triedInstanceIds,
+                    isActionTask: isActionTask,
+                    strictMode: requestMode != null);
+
+                if (retryInstance == null)
+                {
+                    _logger.Warning("悠船 relax 异常使用自动重试未找到其他可用账号，任务 {TaskId}，已尝试账号：{Instances}",
+                        info.Id, triedInstanceIds);
+                    return false;
+                }
+
+                // 更新任务归属账号、速度模式与已尝试账号记录；
+                // 速度优先级：账号固定速度 > 请求速度 > 选号结果 > 兜底 FAST，与 TaskService.GetInstanceByTask 一致
+                var previousAccountFilter = info.AccountFilter;
+                var previousInstanceId = info.InstanceId;
+                var previousMode = info.Mode;
+                var previousInstanceProperty = info.GetProperty<string>(Constants.TASK_PROPERTY_DISCORD_INSTANCE_ID, null);
+                var previousTriedProperty = info.GetProperty<string>(Constants.TASK_PROPERTY_YOUCHUAN_RELAX_RETRY_INSTANCES, null);
+
+                info.AccountFilter = filter;
+                info.InstanceId = retryInstance.ChannelId;
+                info.SetProperty(Constants.TASK_PROPERTY_DISCORD_INSTANCE_ID, retryInstance.ChannelId);
+                info.Mode = retryInstance.Account.Mode ?? requestMode ?? retryMode ?? GenerationSpeedMode.FAST;
+                info.SetProperty(Constants.TASK_PROPERTY_YOUCHUAN_RELAX_RETRY_INSTANCES, string.Join(",", triedInstanceIds));
+
+                // 先移除旧实例登记的全局运行态，保证新实例处理任务时能重新登记
+                GlobalRunningTasks.TryRemove(info.Id, out _);
+
+                // 复用原队列参数（Function/ActionParam/ModalParam 等）重新入队，由目标账号实例重新提交
+                queue.Info = info;
+
+                var enqueueResult = await retryInstance.RedisEnqueue(queue);
+                if (enqueueResult?.Code != ReturnCode.SUCCESS && enqueueResult?.Code != ReturnCode.IN_QUEUE)
+                {
+                    // 入队失败时恢复任务原有归属与字段，避免失败记录挂到未实际尝试的账号上
+                    info.AccountFilter = previousAccountFilter;
+                    info.InstanceId = previousInstanceId;
+                    info.Mode = previousMode;
+                    if (previousInstanceProperty == null)
+                    {
+                        info.Properties.Remove(Constants.TASK_PROPERTY_DISCORD_INSTANCE_ID);
+                    }
+                    else
+                    {
+                        info.SetProperty(Constants.TASK_PROPERTY_DISCORD_INSTANCE_ID, previousInstanceProperty);
+                    }
+                    if (previousTriedProperty == null)
+                    {
+                        info.Properties.Remove(Constants.TASK_PROPERTY_YOUCHUAN_RELAX_RETRY_INSTANCES);
+                    }
+                    else
+                    {
+                        info.SetProperty(Constants.TASK_PROPERTY_YOUCHUAN_RELAX_RETRY_INSTANCES, previousTriedProperty);
+                    }
+
+                    _logger.Warning("悠船 relax 异常使用自动重试入队失败，任务 {TaskId}，目标账号 {InstanceId}，原因：{Description}",
+                        info.Id, retryInstance.ChannelId, enqueueResult?.Description);
+                    return false;
+                }
+
+                _logger.Warning("悠船 relax 异常使用，任务 {TaskId} 已自动切换账号重试：{OldInstanceId} -> {NewInstanceId}，已尝试账号数：{TriedCount}",
+                    info.Id, currentInstanceId, retryInstance.ChannelId, triedInstanceIds.Count);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                _logger.Warning(ex, "悠船 relax 异常使用自动重试处理异常，任务 {TaskId}", info?.Id);
+                return false;
             }
         }
 

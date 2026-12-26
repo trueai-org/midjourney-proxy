@@ -600,7 +600,7 @@ namespace Midjourney.Services
                 account.UserAgent = Constants.DEFAULT_DISCORD_USER_AGENT;
             }
 
-            var discordInstance = new DiscordService(account, _notifyService, _paramsMap, _httpClientFactory, _backgroundExecutor);
+            var discordInstance = new DiscordService(account, _notifyService, _paramsMap, _httpClientFactory, _backgroundExecutor, this);
 
             if (account.Enable == true)
             {
